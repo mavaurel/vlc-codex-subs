@@ -118,7 +118,7 @@ def worker(job: Path, config: dict):
     req = json.loads((job / "request.json").read_text(encoding="utf-8"))
     cancel, media_uri = job / "cancel", req.get("media", "")
     if req["action"] == "check":
-        label = "Configured CLI"
+        label = req.get("model") or config.get("model") or "Configured CLI"
         try:
             engine, label = configured_engine(config, req.get("model", ""), req.get("profile"), cancel)
             write_status(job, "checking", message=f"Checking {label}…")

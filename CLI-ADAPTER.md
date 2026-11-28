@@ -20,7 +20,7 @@ temporary working directory.
 }
 ```
 
-The configuration is read when a job starts. The Model override field in VLC
+The configuration is read when a job starts. The **Model for new translations** field in VLC
 still works. An empty model lets the adapter choose its own default.
 `backend_name` is an optional display name for VLC. Set
 `"backend": "codex"` and restore a Codex model ID to switch back. An existing
@@ -48,8 +48,9 @@ environment, or a local model without login. VLC does not provide a credential
 form. Keep API keys in the CLI's credential store. Variables exported only in
 Terminal may be missing from VLC when it starts from Finder or the Dock.
 
-Open **Model settings → Check connection**. VLC shows the configured CLI and
-model, then sends a tiny structured request using the selected settings. Use
+Open **Model settings → Check connection**. **Default model** reflects the
+configuration file. If you enter another model, the check shows that model
+immediately and sends a tiny structured request using it. Use
 **Check result** if the request is still running. **Connected** confirms that the
 CLI returned the expected JSON for that model. This is a text check and does
 not test image support. It sends no subtitle or video data and may consume a

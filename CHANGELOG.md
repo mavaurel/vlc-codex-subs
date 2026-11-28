@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.2
+
+- Label the configured default separately from the entered model and show the
+  actual model being checked immediately, before the CLI responds.
+
 ## 1.7.1
 
 - Show the configured CLI and model in VLC Model settings.

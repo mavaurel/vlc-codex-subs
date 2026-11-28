@@ -6,7 +6,7 @@ local CONFIG = @CONFIG@
 local dialog, path_box, primary_menu, reference_menu, references_label, status_label, model_box
 local primary_button, refresh_button, file_button, settings_button
 local source_note, retry_button
-local mode_box, connection_label, connection_button, connection_job
+local mode_box, connection_label, connection_button, connection_job, connection_model
 local references = {}
 local choices, job, job_media, job_action, loaded = {}, nil, nil, nil, false
 local sequence = 0
@@ -17,7 +17,7 @@ local recover_job
 function descriptor()
     return {
         title = "Codex Russian Subtitles",
-        version = "1.7.1",
+        version = "1.7.2",
         author = "VLC Codex Subtitles",
         shortdesc = "Russian subtitles from multiple languages",
         description = "Translate text, PGS or DVD subtitles through Codex or a configured CLI adapter.",
@@ -249,8 +249,13 @@ function clear_references()
     update_references()
 end
 
-local function model_settings_json()
-    return ',"model":' .. json_string(model_box and model_box:get_text() or "") ..
+local function selected_model()
+    local text = model_box and model_box:get_text() or ""
+    return text:match("^%s*(.-)%s*$")
+end
+
+local function model_settings_json(model)
+    return ',"model":' .. json_string(model) ..
         ',"profile":' .. json_string(mode_box and mode_box:get_value() == 2 and "careful" or "light")
 end
 
@@ -262,7 +267,7 @@ function translate_subtitles()
         if source.kind ~= primary.kind or source.value ~= primary.value then table.insert(supporting, source_json(source)) end
     end
     launch("translate", ',"primary":' .. source_json(primary) .. ',"references":[' ..
-        table.concat(supporting, ",") .. ']' .. model_settings_json())
+        table.concat(supporting, ",") .. ']' .. model_settings_json(selected_model()))
 end
 
 function check_progress(autoload, wait_for_cancel)
@@ -456,7 +461,12 @@ local function render_connection_check()
     local lines = read_lines(connection_job .. "/status.txt")
     local pending = active_status(lines)
     local message = lines and lines[5]
-    connection_label:set_text(html((message and message ~= "" and message) or "Checking the configured CLI…"))
+    if not message or message == "" then
+        local target = connection_model ~= "" and connection_model or "the default model"
+        message = "Checking " .. target .. "…"
+    end
+    if not pending then message = "Last check: " .. message end
+    connection_label:set_text(html(message))
     connection_button:set_text(pending and "Check result" or "Check connection")
     return pending
 end
@@ -477,7 +487,8 @@ local function check_connection()
         connection_job = nil
         return
     end
-    request:write('{"action":"check"' .. model_settings_json() .. '}')
+    connection_model = selected_model()
+    request:write('{"action":"check"' .. model_settings_json(connection_model) .. '}')
     request:close()
     if not start_worker(connection_job, "0") then
         connection_label:set_text("Could not start the connection check.")
@@ -489,22 +500,23 @@ end
 
 function show_settings()
     if model_box then return end
-    dialog:add_label("Model override (blank uses your configured model):", 1, extra_row, 2, 1)
+    dialog:add_label("Model for new translations (blank uses the default):", 1, extra_row, 2, 1)
     model_box = dialog:add_text_input("", 1, extra_row + 1, 2, 1)
     mode_box = dialog:add_dropdown(1, extra_row + 2, 2, 1)
     mode_box:add_value("Light - low reasoning, parallel batches", 1)
     mode_box:add_value("Careful - medium reasoning, smaller batches", 2)
-    connection_label = dialog:add_label("Reading CLI settings…", 1, extra_row + 3, 2, 1)
-    connection_button = dialog:add_button("Check connection", check_connection, 1, extra_row + 4)
-    dialog:add_label("Sends a small test request. No subtitles are sent.", 2, extra_row + 4)
+    local default_model_label = dialog:add_label("Reading the default model…", 1, extra_row + 3, 2, 1)
+    connection_label = dialog:add_label("Check the entered model without sending subtitles.", 1, extra_row + 4, 2, 1)
+    connection_button = dialog:add_button("Check connection", check_connection, 1, extra_row + 5)
     local info_file = DATA .. "/backend-info.txt"
     os.execute("cd " .. shell_quote(APP) .. " && " .. shell_quote(PYTHON) ..
         " -m codex_subs backend-info --escaped --config " .. shell_quote(CONFIG) ..
         " > " .. shell_quote(info_file) .. " 2>/dev/null < /dev/null")
     local info = read_lines(info_file)
-    connection_label:set_text(html(info and info[1] or "Could not read CLI settings."))
+    local default = info and info[1]
+    default_model_label:set_text(html(default and ("Default model: " .. default) or "Could not read the default model."))
     if connection_job then render_connection_check() end
-    extra_row = extra_row + 5
+    extra_row = extra_row + 6
     settings_button:set_text("Model settings shown below")
 end
 

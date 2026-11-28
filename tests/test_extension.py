@@ -328,10 +328,13 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         self.lua.globals().translate_subtitles()
         translation = self.latest_job()
         pointer = (self.root / 'latest-job.txt').read_bytes()
+        (self.root / 'backend-info.txt').write_text('Codex%20CLI%20%2F%20default-model\n')
         self.lua.globals().show_settings()
-        self.widget('')['text'] = 'custom-model'
+        self.widget('Default model: Codex CLI / default-model')
+        self.widget('')['text'] = '  custom-model '
         self.widget('dropdown', 2)['selected'] = 2
         self.widget('Check connection')['callback']()
+        self.assertTrue(any(w['text'].startswith('Checking custom-model') for w in self.lua.globals().widgets.values()))
         check, = (self.root / 'checks').iterdir()
         self.assertEqual(json.loads((check / 'request.json').read_text()),
                          {'action': 'check', 'model': 'custom-model', 'profile': 'careful'})
@@ -340,10 +343,15 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         self.assertFalse((translation / 'cancel').exists())
         self.status(check, 'done', media='')
         self.widget('Check result')['callback']()
-        self.widget('Test status')
+        self.widget('Last check: Test status')
+        self.widget('Default model: Codex CLI / default-model')
         self.widget('Check connection')
         self.assertEqual(list((self.root / 'checks').iterdir()), [check])
         self.assertEqual(len(self.lua.globals().loads), 0)
+        self.status(translation, 'cancelled')
+        self.lua.globals().translate_subtitles()
+        request = json.loads((self.latest_job() / 'request.json').read_text())
+        self.assertEqual(request['model'], 'custom-model')
 
 
 if __name__ == '__main__':
