@@ -9,7 +9,7 @@ import re
 import zipfile
 
 TOP_LEVEL = (
-    'README.md', 'README.ru.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+    'README.md', 'README.ru.md', 'CLI-ADAPTER.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
     'CHANGELOG.md', 'Install.command', 'install.py', 'setup_dvd.py',
     'build_release.py', 'extension.lua', '.gitignore',
 )

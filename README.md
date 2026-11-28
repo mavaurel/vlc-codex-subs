@@ -1,6 +1,6 @@
 # Codex Russian Subtitles for VLC
 
-Translate embedded or external subtitles into Russian with your Codex CLI account.
+Translate embedded or external subtitles into Russian with Codex CLI or a configured CLI adapter.
 Choose a source in any language and optionally add synchronized translations as
 references. Text formatting and timing are protected; unclear captions are kept
 in their original language or as original subtitle images and listed in a report.
@@ -23,7 +23,12 @@ substitute for human verification.
 
 ## Install
 
-Requires **VLC 3**, **Python 3.10+**, **Codex CLI** with a working login, and
+This guide describes the current source. To install its CLI adapters and
+connection check, clone the repository or download the source from `main`,
+then run `python3 install.py` from that folder. The v1.6.2 release ZIP below
+installs the earlier Codex-only version.
+
+Requires **VLC 3**, **Python 3.10+**, **Codex CLI** with a working login (or a [CLI adapter](CLI-ADAPTER.md)), and
 **FFmpeg/FFprobe** for embedded tracks. No Python packages are required at runtime.
 
 1. Install [VLC](https://www.videolan.org/vlc/), Python and FFmpeg. On a Mac with
@@ -34,7 +39,7 @@ Requires **VLC 3**, **Python 3.10+**, **Codex CLI** with a working login, and
    brew install --cask vlc
    ```
 
-2. Install [Codex CLI using its official instructions](https://github.com/openai/codex#installing-and-running-codex-cli).
+2. For the default backend, install [Codex CLI using its official instructions](https://github.com/openai/codex#installing-and-running-codex-cli).
    For an existing Node.js/npm installation:
 
    ```sh
@@ -126,11 +131,11 @@ requests; incomplete or timed-out requests split into smaller batches.
 
 ### Privacy and saved files
 
-Selected subtitle text and flagged subtitle image crops are sent through your
-Codex account for translation and review. Ordinary unflagged bitmap images stay
-local. Your account's usage limits apply. The helper invokes `codex exec` with
+Selected subtitle text and flagged subtitle image crops go to the selected CLI
+for translation and review. Ordinary unflagged bitmap images stay local. With
+Codex, your account's usage limits apply. The helper invokes `codex exec` with
 structured output and disabled shell, browser and app tools; it installs no server
-or listening port. It uses your existing Codex login.
+or listening port. The Codex backend uses your existing Codex login.
 
 On macOS:
 
@@ -147,6 +152,17 @@ The extension is installed at
 `~/Library/Application Support/org.videolan.vlc/lua/extensions/codex_russian_subtitles.lua`.
 Linux uses `$XDG_DATA_HOME/vlc/lua/extensions` and
 `$XDG_DATA_HOME/vlc-codex-subtitles`, defaulting to `~/.local/share`.
+
+## Other model CLIs
+
+Set `backend` to `command` and provide `backend_command` in the installed
+`config.json`. The adapter reads one JSON request from stdin and returns the
+model's structured answer on stdout. Codex installation is optional when you
+use an adapter. See [the adapter contract and llm example](CLI-ADAPTER.md).
+
+Open **Model settings → Check connection** to test the selected CLI and model.
+Sign-in happens in the CLI itself. The check submits a small structured request
+without sending subtitle or video data.
 
 ## Optional DVD folders
 
@@ -213,6 +229,9 @@ python3 install.py --uninstall
   **Cancel translation** also reconciles a stopped helper's stale OCR status.
 - **Authentication or unavailable model:** run `codex login` and select an available
   model. Update Codex through the installation method you used originally.
+  If GPT-6.2 returns a model availability error on an older CLI, retry with a
+  current version. Codex CLI 0.172.0 passed the compatibility check for
+  `gpt-6.2-sol` and `gpt-6.2-astra` with ChatGPT sign-in.
 - **429 / rate limit:** let the shared cooldown finish. Fast does not bypass it.
 - **Original captions retained:** inspect `originals_kept` and OCR evidence. Clearer
   source subtitles may resolve those captions on a later run.

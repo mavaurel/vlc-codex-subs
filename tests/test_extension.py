@@ -19,6 +19,7 @@ class ExtensionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'jobs').mkdir()
+        (self.root / 'checks').mkdir()
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.globals().make_dir = self.make_dir
         self.lua.execute(r'''
@@ -290,9 +291,6 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         self.assertIn('Не готово — ошибка', html.unescape(status))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
     def test_cancel_abandoned_ocr_resets_primary_button(self):
         from codex_subs.cli import cancel_job
         self.scan()
@@ -307,3 +305,46 @@ if __name__ == '__main__':
         self.widget('Create Russian subtitles')
         self.assertEqual((job/'status.txt').read_text().splitlines()[1],'cancelled')
         self.assertTrue(any('Cancelled.' in w['text'] for w in self.lua.globals().widgets.values()))
+
+    def test_pending_cancel_rechecks_worker_before_retrying_translation(self):
+        self.scan()
+        self.lua.globals().translate_subtitles()
+        job = self.latest_job()
+        self.status(job, 'ocr')
+        self.lua.globals().cancel_job()
+        self.widget('Cancelling translation...')
+        commands = self.lua.globals().commands
+        self.assertNotIn('--wait 0', commands[len(commands)])
+        self.lua.globals().translate_subtitles()
+        self.assertEqual(self.latest_job(), job)
+        self.assertIn('--wait 0', commands[len(commands)])
+        self.status(job, 'cancelled')
+        self.lua.globals().check_progress()
+        self.widget('Create Russian subtitles')
+
+
+    def test_check_connection_keeps_translation_job_and_passes_model_override(self):
+        self.scan()
+        self.lua.globals().translate_subtitles()
+        translation = self.latest_job()
+        pointer = (self.root / 'latest-job.txt').read_bytes()
+        self.lua.globals().show_settings()
+        self.widget('')['text'] = 'custom-model'
+        self.widget('dropdown', 2)['selected'] = 2
+        self.widget('Check connection')['callback']()
+        check, = (self.root / 'checks').iterdir()
+        self.assertEqual(json.loads((check / 'request.json').read_text()),
+                         {'action': 'check', 'model': 'custom-model', 'profile': 'careful'})
+        self.assertEqual(self.latest_job(), translation)
+        self.assertEqual((self.root / 'latest-job.txt').read_bytes(), pointer)
+        self.assertFalse((translation / 'cancel').exists())
+        self.status(check, 'done', media='')
+        self.widget('Check result')['callback']()
+        self.widget('Test status')
+        self.widget('Check connection')
+        self.assertEqual(list((self.root / 'checks').iterdir()), [check])
+        self.assertEqual(len(self.lua.globals().loads), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

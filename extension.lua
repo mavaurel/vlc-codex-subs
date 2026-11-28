@@ -6,7 +6,7 @@ local CONFIG = @CONFIG@
 local dialog, path_box, primary_menu, reference_menu, references_label, status_label, model_box
 local primary_button, refresh_button, file_button, settings_button
 local source_note, retry_button
-local mode_box
+local mode_box, connection_label, connection_button, connection_job
 local references = {}
 local choices, job, job_media, job_action, loaded = {}, nil, nil, nil, false
 local sequence = 0
@@ -17,10 +17,10 @@ local recover_job
 function descriptor()
     return {
         title = "Codex Russian Subtitles",
-        version = "1.6.2",
+        version = "1.7.1",
         author = "VLC Codex Subtitles",
         shortdesc = "Russian subtitles from multiple languages",
-        description = "Translate text, PGS or DVD subtitles through Codex CLI, with local OCR and multilingual references.",
+        description = "Translate text, PGS or DVD subtitles through Codex or a configured CLI adapter.",
         capabilities = {"input-listener"}
     }
 end
@@ -109,10 +109,12 @@ local function media_key(uri)
     return string.format("%08x", value)
 end
 
-local function busy()
-    if not job then return false end
-    local lines = read_lines(job .. "/status.txt")
+local function active_status(lines)
     return not lines or (lines[2] ~= "done" and lines[2] ~= "discovered" and lines[2] ~= "error" and lines[2] ~= "cancelled")
+end
+
+local function busy()
+    return job and active_status(read_lines(job .. "/status.txt"))
 end
 
 local function source_json(source)
@@ -154,15 +156,29 @@ local function load_choices(folder)
     return true
 end
 
-local function launch(action, extra)
-    if busy() then status("A job is running. Refresh progress or cancel it first.") return end
-    local created = false
+local function new_job_folder(parent)
     for attempt = 1, 100 do
         sequence = sequence + 1
-        job = DATA .. "/jobs/" .. tostring(os.time()) .. "-" .. tostring(sequence)
-        if vlc.io.mkdir(job, "0700") == 0 then created = true break end
+        local path = DATA .. "/" .. parent .. "/" .. tostring(os.time()) .. "-" .. tostring(sequence)
+        if vlc.io.mkdir(path, "0700") == 0 then return path end
     end
-    if not created then status("Could not create a job folder. Run the installer again.") job = nil return end
+end
+
+local function start_worker(folder, wait)
+    local command = "cd " .. shell_quote(APP) .. " && " .. shell_quote(PYTHON) ..
+        " -m codex_subs start-job " .. shell_quote(folder) .. " --config " .. shell_quote(CONFIG) ..
+        " --wait " .. wait .. " > " .. shell_quote(folder .. "/launcher.log") .. " 2>&1 < /dev/null"
+    local launched = os.execute(command)
+    return launched ~= nil and launched ~= false and (type(launched) ~= "number" or launched == 0)
+end
+
+local function launch(action, extra)
+    if busy() then
+        check_progress(false)
+        if busy() then return end
+    end
+    job = new_job_folder("jobs")
+    if not job then status("Could not create a job folder. Run the installer again.") return end
     job_media, job_action, loaded = media_uri(), action, false
     local f, err = io.open(job .. "/request.json", "w")
     if not f then status("Could not write job: " .. tostring(err)) job = nil return end
@@ -180,14 +196,9 @@ local function launch(action, extra)
             snapshot:close()
         end
     end
-    local command = "cd " .. shell_quote(APP) .. " && " .. shell_quote(PYTHON) ..
-        " -m codex_subs start-job " .. shell_quote(job) .. " --config " .. shell_quote(CONFIG) ..
-        " --wait " .. (action == "discover" and "1.2" or "0") ..
-        " > " .. shell_quote(job .. "/launcher.log") .. " 2>&1 < /dev/null"
     local pointer = io.open(DATA .. "/latest-job.txt", "w")
     if pointer then pointer:write(string.match(job, "([^/]+)$")) pointer:close() end
-    local launched = os.execute(command)
-    if launched == nil or launched == false or (type(launched) == "number" and launched ~= 0) then
+    if not start_worker(job, action == "discover" and "1.2" or "0") then
         status("Could not start the helper. Details: " .. job .. "/launcher.log")
         job = nil
         return
@@ -238,6 +249,11 @@ function clear_references()
     update_references()
 end
 
+local function model_settings_json()
+    return ',"model":' .. json_string(model_box and model_box:get_text() or "") ..
+        ',"profile":' .. json_string(mode_box and mode_box:get_value() == 2 and "careful" or "light")
+end
+
 function translate_subtitles()
     local primary = choices[primary_menu:get_value()] or choices[1]
     if not primary then status("No supported source is available. Add a subtitle file in step 1 to continue.") return end
@@ -246,30 +262,35 @@ function translate_subtitles()
         if source.kind ~= primary.kind or source.value ~= primary.value then table.insert(supporting, source_json(source)) end
     end
     launch("translate", ',"primary":' .. source_json(primary) .. ',"references":[' ..
-        table.concat(supporting, ",") .. '],"model":' .. json_string(model_box and model_box:get_text() or "") ..
-        ',"profile":' .. json_string(mode_box and mode_box:get_value() == 2 and "careful" or "light"))
+        table.concat(supporting, ",") .. ']' .. model_settings_json())
 end
 
-function check_progress(autoload)
+function check_progress(autoload, wait_for_cancel)
     if autoload == nil then autoload = true end
     if not job then status("Open a video or add a subtitle file, then choose Create Russian subtitles.") return end
-    local cancelled = io.open(job .. "/cancel", "r")
+    local lines = read_lines(job .. "/status.txt")
+    local cancelled = active_status(lines) and io.open(job .. "/cancel", "r")
     if cancelled then
         cancelled:close()
-        os.execute("cd " .. shell_quote(APP) .. " && " .. shell_quote(PYTHON) ..
-            " -m codex_subs cancel-job " .. shell_quote(job) .. " >/dev/null 2>&1")
+        local result = os.execute("cd " .. shell_quote(APP) .. " && " .. shell_quote(PYTHON) ..
+            " -m codex_subs cancel-job " .. shell_quote(job) .. (wait_for_cancel and "" or " --wait 0") ..
+            " > " .. shell_quote(job .. "/cancel.log") .. " 2>&1 < /dev/null")
+        lines = read_lines(job .. "/status.txt")
+        if active_status(lines) then
+            if primary_button then primary_button:set_text("Cancelling translation...") end
+            if result == nil or result == false or (type(result) == "number" and result ~= 0) then
+                status("Cancellation requested. Could not check the worker. Details: " .. job .. "/cancel.log")
+            else
+                status("Cancellation requested. The helper is still stopping. Use Refresh progress to check it.")
+            end
+            return
+        end
     end
-    local lines = read_lines(job .. "/status.txt")
     if not lines then
         status("Waiting for the background helper. Press Refresh progress in a moment. If it stays here, inspect: " .. job .. "/worker.log")
         return
     end
     if lines[1] ~= "1" then status("Unsupported helper response. Reinstall the extension.") return end
-    if cancelled and busy() then
-        if primary_button then primary_button:set_text("Cancelling translation...") end
-        status("Cancellation requested. Waiting for the background helper to stop. Refresh progress in a moment.")
-        return
-    end
     if lines[2] == "discovered" and not loaded then
         if job_media ~= media_uri() then status("The video changed. Scan the current video again.") return end
         choices_media = job_media
@@ -330,12 +351,17 @@ function check_progress(autoload)
 end
 
 function cancel_job()
-    if not busy() then status("No job is running.") return end
+    if not busy() then
+        if job then check_progress(false) else status("No job is running.") end
+        return
+    end
     local f = io.open(job .. "/cancel", "w")
     if not f then status("Could not request cancellation: job folder is not writable.") return end
     f:write("cancel\n") f:close()
+    primary_button:set_text("Cancelling translation...")
     status("Cancelling translation...")
-    check_progress(false)
+    dialog:update()
+    check_progress(false, true)
 end
 
 function input_changed()
@@ -426,6 +452,41 @@ function show_file_input()
     status("Paste the full subtitle file path in the field at the bottom, then click Add file.")
 end
 
+local function render_connection_check()
+    local lines = read_lines(connection_job .. "/status.txt")
+    local pending = active_status(lines)
+    local message = lines and lines[5]
+    connection_label:set_text(html((message and message ~= "" and message) or "Checking the configured CLI…"))
+    connection_button:set_text(pending and "Check result" or "Check connection")
+    return pending
+end
+
+local function check_connection()
+    if connection_job then
+        local pending = connection_button:get_text() == "Check result"
+        if render_connection_check() or pending then return end
+    end
+    connection_job = new_job_folder("checks")
+    if not connection_job then
+        connection_label:set_text("Could not create a connection check. Run the installer again.")
+        return
+    end
+    local request = io.open(connection_job .. "/request.json", "w")
+    if not request then
+        connection_label:set_text("Could not write the connection check.")
+        connection_job = nil
+        return
+    end
+    request:write('{"action":"check"' .. model_settings_json() .. '}')
+    request:close()
+    if not start_worker(connection_job, "0") then
+        connection_label:set_text("Could not start the connection check.")
+        connection_job = nil
+        return
+    end
+    render_connection_check()
+end
+
 function show_settings()
     if model_box then return end
     dialog:add_label("Model override (blank uses your configured model):", 1, extra_row, 2, 1)
@@ -433,7 +494,17 @@ function show_settings()
     mode_box = dialog:add_dropdown(1, extra_row + 2, 2, 1)
     mode_box:add_value("Light - low reasoning, parallel batches", 1)
     mode_box:add_value("Careful - medium reasoning, smaller batches", 2)
-    extra_row = extra_row + 3
+    connection_label = dialog:add_label("Reading CLI settings…", 1, extra_row + 3, 2, 1)
+    connection_button = dialog:add_button("Check connection", check_connection, 1, extra_row + 4)
+    dialog:add_label("Sends a small test request. No subtitles are sent.", 2, extra_row + 4)
+    local info_file = DATA .. "/backend-info.txt"
+    os.execute("cd " .. shell_quote(APP) .. " && " .. shell_quote(PYTHON) ..
+        " -m codex_subs backend-info --escaped --config " .. shell_quote(CONFIG) ..
+        " > " .. shell_quote(info_file) .. " 2>/dev/null < /dev/null")
+    local info = read_lines(info_file)
+    connection_label:set_text(html(info and info[1] or "Could not read CLI settings."))
+    if connection_job then render_connection_check() end
+    extra_row = extra_row + 5
     settings_button:set_text("Model settings shown below")
 end
 
@@ -464,7 +535,7 @@ function activate()
 
     dialog:add_label("<b>3. Create the Russian subtitles</b>", 1, 7, 2, 1)
     primary_button = dialog:add_button("Create Russian subtitles", guarded(translate_subtitles), 1, 8, 2, 1)
-    dialog:add_label("<small>Fidelity review included. Text and flagged subtitle images use your Codex account.</small>", 1, 9, 2, 1)
+    dialog:add_label("<small>Fidelity review included. The selected CLI handles subtitle text and flagged images.</small>", 1, 9, 2, 1)
     status_label = dialog:add_label("Choose the main subtitles above to get started.", 1, 10, 2, 1)
     refresh_button = dialog:add_button("Refresh progress", guarded(check_progress), 1, 11)
     dialog:add_button("Cancel translation", guarded(cancel_job), 2, 11)

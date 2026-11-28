@@ -45,22 +45,28 @@ def main():
         raise SystemExit("Python 3.10 or newer is required.")
     saved_config = data / "config.json"
     prior = json.loads(saved_config.read_text(encoding="utf-8")) if saved_config.exists() else {}
-    if not (codex := shutil.which(args.codex or prior.get("codex", "codex"))):
-        raise SystemExit("Codex CLI is missing from PATH. Install it and run codex login, then retry.")
+    codex = shutil.which(args.codex or prior.get("codex", "codex"))
+    if args.codex and not codex:
+        raise SystemExit("The executable passed to --codex could not be found.")
+    codex = codex or shutil.which("codex")
     if target.exists() and 'title = "Codex Russian Subtitles"' not in target.read_text(encoding="utf-8"):
         raise SystemExit("A different file already exists at the extension path; it was not changed.")
     source = Path(__file__).resolve().parent
     app = data / "app"
-    for folder in (extensions, data, app, data / "jobs", data / "cache"):
+    for folder in (extensions, data, app, data / "jobs", data / "checks", data / "cache"):
         folder.mkdir(parents=True, exist_ok=True)
     data.chmod(0o700)
     shutil.copytree(source / "codex_subs", app / "codex_subs", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     config = data / "config.json"
     settings = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
-    settings.update({"codex": codex, "ffmpeg": shutil.which("ffmpeg") or "ffmpeg",
+    if codex:
+        settings["codex"] = codex
+    settings.update({"ffmpeg": shutil.which("ffmpeg") or "ffmpeg",
                      "ffprobe": shutil.which("ffprobe") or "ffprobe"})
-    settings.setdefault("model", "gpt-6.1-sol")
+    settings.setdefault("backend", "codex")
+    if settings["backend"] == "codex":
+        settings.setdefault("model", "gpt-6.1-sol")
     settings.setdefault("chunk_size", 64)
     settings.setdefault("workers", 4)
     settings.setdefault("service_tier", "")
@@ -69,9 +75,11 @@ def main():
     settings.setdefault("save_beside_video", True)
     settings.setdefault("timeout", 600)
     settings.setdefault("glossary", {})
-    settings["executable_path"] = os.pathsep.join(dict.fromkeys(
-        [str(Path(codex).parent), str(Path(sys.executable).parent), "/opt/homebrew/bin",
-         "/usr/local/bin", "/usr/bin", "/bin", os.environ.get("PATH", "")]))
+    executable_dirs = [str(Path(codex).parent)] if codex else []
+    executable_dirs.extend([str(Path(sys.executable).parent), "/opt/homebrew/bin",
+                            "/usr/local/bin", "/usr/bin", "/bin"])
+    executable_dirs.extend(os.environ.get("PATH", "").split(os.pathsep))
+    settings["executable_path"] = os.pathsep.join(dict.fromkeys(filter(None, executable_dirs)))
     config.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     config.chmod(0o600)
     script = (source / "extension.lua").read_text(encoding="utf-8")
@@ -83,6 +91,8 @@ def main():
     backfill_history(data)
     print(f"Installed: {target}\nConfiguration and saved subtitles: {data}")
     print("Restart VLC, then open VLC > Extensions > Codex Russian Subtitles on macOS (View menu on Linux).")
+    if not codex and settings["backend"] == "codex":
+        print("Install Codex CLI and run codex login, or configure a CLI adapter in config.json.")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         print("FFmpeg is missing: external files work; embedded tracks require ffmpeg and ffprobe.")
 

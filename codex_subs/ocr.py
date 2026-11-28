@@ -131,6 +131,8 @@ def convert(source: Path, root: Path, *, cache: Path, language='', cancel=None,
     results = {}
     store = cache/'ocr'; store.mkdir(parents=True,exist_ok=True)
     fingerprint = [VERSION,language,binary.name,platform.mac_ver()[0]]
+    if getattr(verifier, 'cache_identity', None):
+        fingerprint.extend([verifier.cache_identity, verifier.model, verifier.reasoning])
     keys = {key:hashlib.sha256(json.dumps(fingerprint+[key]).encode()).hexdigest() for key in inputs}
     for key,digest in keys.items():
         if cancel and cancel.exists(): raise Cancelled("Cancelled during OCR.")
@@ -154,7 +156,7 @@ def convert(source: Path, root: Path, *, cache: Path, language='', cancel=None,
             if not validate_result(result): atomic_json(store/(keys[key]+'.json'),result)
     for key,result in list(results.items()):
         if cancel and cancel.exists(): raise Cancelled("Cancelled during OCR.")
-        if suspicious(result) and verifier:
+        if suspicious(result) and verifier and getattr(verifier, "supports_images", True):
             progress('repairing',0,len(inputs),'Verifying uncertain OCR against the original subtitle image...')
             try:
                 fixed,readings=verify_image(result,Path(inputs[key]['path']),verifier)

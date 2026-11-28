@@ -10,15 +10,18 @@ import sys
 import tempfile
 import subprocess
 import time
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
-from .codex import Codex
+from .backends import make_engine
+from .connection import configured_engine, failure_message, probe
 from .media import discover, extract, local_path
 from .pipeline import translate
 from .process import Cancelled
 from .subtitles import read
 from .layout import fit_pgs
 from .storage import remember_job, preserve_result
+
+CANCEL_WAIT = 4.25
 
 
 def write_status(job: Path, state, done=0, total=0, message="", output="", media=""):
@@ -29,7 +32,7 @@ def write_status(job: Path, state, done=0, total=0, message="", output="", media
     os.replace(temporary, job / "status.txt")
 
 
-def cancel_job(job: Path, wait=.75):
+def cancel_job(job: Path, wait=CANCEL_WAIT):
     """Request cooperative cancellation; reconcile abandoned and legacy workers too.
 
     Inspect exact worker arguments rather than trusting a reusable PID. Never
@@ -37,28 +40,29 @@ def cancel_job(job: Path, wait=.75):
     """
     (job / 'cancel').touch()
     deadline = time.monotonic() + wait
-    while True:
+    status = job / 'status.txt'
+    terminal_states = {'done', 'cancelled', 'error', 'discovered'}
+
+    def finished():
+        lines = status.read_text().splitlines() if status.exists() else []
+        return len(lines) > 1 and lines[1] in terminal_states
+
+    # ps leaves spaces in job paths unquoted. Match the complete job argument
+    # and its following option, avoiding matches on neighbouring job IDs.
+    worker = re.compile(r'^\S+\s+-m codex_subs worker ' + re.escape(str(job)) + r' --config ')
+    while not finished():
         listing = subprocess.run(['ps', '-axww', '-o', 'command='], capture_output=True,
-                                 text=True, check=True, timeout=2).stdout
-        active = False
-        for line in listing.splitlines():
-            # ps leaves spaces in job paths unquoted; anchor the interpreter
-            # and match the full known worker argument up to its next option.
-            if re.match(r'^\S+\s+-m codex_subs worker ' + re.escape(str(job)) + r' --config ', line.strip()):
-                active = True
-                break
-        status = job / 'status.txt'
-        values = [unquote(v) for v in status.read_text().splitlines()] if status.exists() else []
-        if len(values) > 1 and values[1] in ('done', 'cancelled', 'error', 'discovered'):
+                                 text=True, check=True, timeout=.5).stdout
+        if not any(worker.match(line.lstrip()) for line in listing.splitlines()):
+            if not finished():
+                media = json.loads((job / 'request.json').read_text()).get('media', '')
+                write_status(job, 'cancelled', message='Cancelled. Saved OCR and reviewed chunks are retained.', media=media)
             return
-        media = json.loads((job / 'request.json').read_text()).get('media', '')
-        if not active:
-            write_status(job, 'cancelled', message='Cancelled. Saved OCR and reviewed chunks are retained.', media=media)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return
-        if time.monotonic() >= deadline:
-            # Do not overwrite an acknowledgement racing with this check.
-            return
-        time.sleep(.04)
+        # The worker may need its three-second subprocess termination grace.
+        time.sleep(min(.1, remaining))
 
 
 def resolve_source(spec, media, root, config, cancel, progress=lambda *args:None, verifier=None):
@@ -113,6 +117,17 @@ def worker(job: Path, config: dict):
         os.environ["PATH"] = config["executable_path"]
     req = json.loads((job / "request.json").read_text(encoding="utf-8"))
     cancel, media_uri = job / "cancel", req.get("media", "")
+    if req["action"] == "check":
+        label = "Configured CLI"
+        try:
+            engine, label = configured_engine(config, req.get("model", ""), req.get("profile"), cancel)
+            write_status(job, "checking", message=f"Checking {label}…")
+            probe(engine)
+            write_status(job, "done", message=f"Connected · {label}")
+        except Exception as exc:
+            state = "cancelled" if isinstance(exc, Cancelled) else "error"
+            write_status(job, state, message=f"{label} · {failure_message(exc, config.get('backend', 'codex'))}")
+        return
     try:
         if cancel.exists():
             raise Cancelled("Cancelled.")
@@ -139,10 +154,7 @@ def worker(job: Path, config: dict):
         mode=req.get('profile') or config.get('profile','light')
         chunk_size=config.get('chunk_size',64) if mode=='light' else 32
         workers=config.get('workers',4) if mode=='light' else 1
-        service_tier=config.get('service_tier','') if mode=='light' else ''
-        engine = Codex(config.get('codex','codex'),req.get('model','') or config.get('model',''),
-                       config.get('timeout',600),cancel,reasoning='low' if mode=='light' else 'medium',
-                       service_tier=service_tier)
+        engine = make_engine(config, req.get("model") or config.get("model", ""), cancel, mode=mode)
         def preparing(state, done, total, message):
             write_status(job,state,done,total,message,media=media_uri)
         primary_path = resolve_source(req["primary"], media, job, config, cancel,preparing,engine)
@@ -158,6 +170,8 @@ def worker(job: Path, config: dict):
         resume=None
         resume_path=job/'resume-reviewed.json'
         if resume_path.exists():
+            if engine.backend != "codex":
+                raise ValueError("Manual resume approvals require the original Codex backend.")
             saved=json.loads(resume_path.read_text())
             if saved['source_sha256']!=hashlib.sha256(primary.text.encode()).hexdigest():
                 raise ValueError('Saved approvals belong to a different subtitle source.')
@@ -191,7 +205,7 @@ def worker(job: Path, config: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Translate subtitles in any language into Russian using Codex CLI.")
+    parser = argparse.ArgumentParser(description="Translate subtitles into Russian using Codex or a CLI adapter.")
     sub = parser.add_subparsers(dest="command", required=True)
     worker_parser = sub.add_parser("worker", help=argparse.SUPPRESS)
     worker_parser.add_argument("job", type=Path)
@@ -202,6 +216,10 @@ def main():
     launcher.add_argument("--wait", type=float, default=0)
     stopper = sub.add_parser("cancel-job", help=argparse.SUPPRESS)
     stopper.add_argument("job", type=Path)
+    stopper.add_argument("--wait", type=float, default=CANCEL_WAIT)
+    backend_info = sub.add_parser("backend-info", help="Show the configured CLI and model")
+    backend_info.add_argument("--config", type=Path, required=True)
+    backend_info.add_argument("--escaped", action="store_true", help=argparse.SUPPRESS)
     scan = sub.add_parser("scan", help="List embedded subtitle tracks and matching sidecar files")
     scan.add_argument("media")
     scan.add_argument("--ffprobe", default="ffprobe")
@@ -213,7 +231,10 @@ def main():
     tr.add_argument("--reference", action="append", default=[], help="Supporting subtitle file; repeat for multiple languages")
     tr.add_argument("--reference-track", action="append", type=int, default=[], help="Supporting absolute embedded stream index; repeatable")
     tr.add_argument("--output", type=Path, required=True)
-    tr.add_argument("--model", default="gpt-6.1-sol", help="Codex model name; default gpt-6.1-sol; empty reads your Codex model preference")
+    tr.add_argument("--backend", choices=("codex", "command"), default="codex")
+    tr.add_argument("--backend-command", type=json.loads, help="Adapter executable and arguments as a JSON array")
+    tr.add_argument("--backend-images", action="store_true", help="Adapter accepts image attachments")
+    tr.add_argument("--model", help="Model ID; defaults to gpt-6.1-sol with Codex or the adapter's default")
     tr.add_argument("--codex", default="codex")
     tr.add_argument("--ffmpeg", default="ffmpeg")
     tr.add_argument("--ffprobe", default="ffprobe")
@@ -225,7 +246,7 @@ def main():
     tr.add_argument('--workers',type=int,default=None,help='Parallel batches, 1–15; Light defaults to 4, Careful to 1')
     tr.add_argument('--fast',action='store_true',help='Use Codex Fast service (higher account usage)')
     tr.add_argument('--stop-on-uncertain',action='store_true',help='Stop instead of retaining unresolved source captions')
-    tr.add_argument("--timeout", type=int, default=600, help="Timeout per Codex call, seconds")
+    tr.add_argument("--timeout", type=int, default=600, help="Timeout per model call, seconds")
     tr.add_argument("--cache", type=Path, help="Checkpoint directory for resumable jobs")
     args = parser.parse_args()
     try:
@@ -245,9 +266,30 @@ def main():
                     break
                 time.sleep(0.04)
         elif args.command == "cancel-job":
-            cancel_job(args.job.resolve())
-        elif args.command == "worker":
-            worker(args.job.resolve(), json.loads(args.config.read_text(encoding="utf-8")))
+            cancel_job(args.job.resolve(), wait=max(0, min(args.wait, CANCEL_WAIT)))
+        elif args.command in ("worker", "backend-info"):
+            try:
+                config = json.loads(args.config.read_text(encoding="utf-8"))
+                if not isinstance(config, dict):
+                    raise ValueError("Config must be a JSON object.")
+            except (OSError, ValueError):
+                if args.command == "worker":
+                    write_status(args.job.resolve(), "error", message="Could not read config.json.")
+                else:
+                    print("Could not read config.json.")
+                return 1
+            if args.command == "worker":
+                worker(args.job.resolve(), config)
+            else:
+                if config.get("executable_path"):
+                    os.environ["PATH"] = config["executable_path"]
+                try:
+                    _, label = configured_engine(config)
+                    print(quote(label, safe="") if args.escaped else label)
+                except Exception as exc:
+                    message = failure_message(exc, config.get("backend", "codex"))
+                    print(quote(message, safe="") if args.escaped else message)
+                    return 1
         elif args.command == "scan":
             from .dvd import requested_title
             choices, warnings = discover(local_path(args.media), args.ffprobe, dvd_title=requested_title(args.media))
@@ -264,8 +306,12 @@ def main():
                 config['ocr_root'] = output.with_name(output.name+'.sources')
                 config['ocr_cache'] = args.cache or output.parent/'.codex-subs-cache'
                 preparing = lambda state,done,total,msg: print(f'{state}: {done}/{total} {msg}',flush=True)
-                engine=Codex(args.codex,args.model,args.timeout,reasoning='low' if args.mode=='light' else 'medium',
-                             service_tier='fast' if args.fast else '')
+                if args.backend == "codex" and (args.backend_command is not None or args.backend_images):
+                    parser.error("--backend-command and --backend-images require --backend command")
+                if args.backend == "command" and args.fast:
+                    parser.error("--fast requires the Codex backend")
+                config["service_tier"] = "fast" if args.fast else ""
+                engine = make_engine(config, mode=args.mode)
                 primary_spec = {"kind": "file", "value": args.source} if args.source else {"kind": "track", "value": args.track}
                 source_path = resolve_source(primary_spec, media, root, config, None,preparing,engine)
                 refs = [(str(p), reference_document(resolve_source({'kind':'file','value':p},media,root,config,None,preparing,engine),config['ocr_root'],args.encoding)) for p in args.reference]

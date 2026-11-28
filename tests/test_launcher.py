@@ -10,7 +10,7 @@ import unittest
 
 @unittest.skipIf(os.name == 'nt', 'POSIX launcher integration')
 class LauncherTests(unittest.TestCase):
-    def test_translation_detaches_and_can_be_cancelled(self):
+    def test_cancel_waits_for_detached_worker_and_stubborn_child(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             job = root / 'jobs' / '1-1'
@@ -19,7 +19,8 @@ class LauncherTests(unittest.TestCase):
             source.write_text('1\n00:00:01,000 --> 00:00:02,000\nTest.\n')
             marker = root / 'model-started'
             fake = root / 'fake-codex'
-            fake.write_text('#!' + sys.executable + '\nimport time\nfrom pathlib import Path\n' +
+            fake.write_text('#!' + sys.executable + '\nimport signal, time\nfrom pathlib import Path\n'
+                            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n' +
                             f'Path({str(marker)!r}).touch()\ntime.sleep(30)\n')
             fake.chmod(0o755)
             config = root / 'config.json'
@@ -36,17 +37,9 @@ class LauncherTests(unittest.TestCase):
                 self.assertTrue(marker.exists(), (job/'worker.log').read_text())
             finally:
                 subprocess.run([sys.executable,'-m','codex_subs','cancel-job',str(job)],
-                               cwd=project,check=True,timeout=4)
-                deadline=time.monotonic()+5
-                state=''
-                while time.monotonic()<deadline:
-                    status=job/'status.txt'
-                    if status.exists():
-                        state=status.read_text().splitlines()[1]
-                        if state in ('cancelled','error','done'):
-                            break
-                    time.sleep(.05)
-                self.assertEqual(state,'cancelled')
+                               cwd=project,check=True,timeout=6)
+            self.assertEqual((job/'status.txt').read_text().splitlines()[1], 'cancelled')
+            self.assertFalse((job/'Russian.srt').exists())
 
     def test_cancel_abandoned_ocr_resets_status_and_keeps_cache(self):
         from codex_subs.cli import cancel_job, write_status

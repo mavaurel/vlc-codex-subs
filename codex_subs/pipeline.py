@@ -106,6 +106,8 @@ def translate(primary: Document, references: list[tuple[str, Document]], engine,
     key_data=[PROMPT_VERSION,primary.suffix,primary.text,[(l,d.text) for l,d in references],
               getattr(engine,'model',''),getattr(engine,'reasoning',''),glossary,keep_original,
               sorted(original_images), sorted((i,c['image_key']) for i,c in image_evidence.items())]
+    if getattr(engine, 'cache_identity', None):
+        key_data.append(engine.cache_identity)
     digest=hashlib.sha256(json.dumps(key_data,ensure_ascii=False).encode()).hexdigest()
     checkpoint=cache/f'{digest}.json';completed=[];fallbacks=[];pending=[]
     draft_path=cache/f'{digest}.draft.json'
@@ -134,7 +136,8 @@ def translate(primary: Document, references: list[tuple[str, Document]], engine,
         if fallback['kind']=='bitmap' and fallback['id'] in image_evidence:
             original_images[fallback['id']]=image_evidence[fallback['id']]
     audit={'version':PROMPT_VERSION,'primary_cues':len(primary.cues),'references':coverage,
-           'model':getattr(engine,'model',''),'reasoning':getattr(engine,'reasoning',''),
+           'backend':getattr(engine,'backend',''),'model':getattr(engine,'model',''),
+           'reasoning':getattr(engine,'reasoning',''),
            'status':'running','cues':completed.copy(),'originals_kept':fallbacks,
            'approved_out_of_order':pending,'reviewed_cues_count':len(ready),'workers':workers,
            'service_tier':getattr(engine,'service_tier','') or 'standard',
@@ -185,7 +188,10 @@ def translate(primary: Document, references: list[tuple[str, Document]], engine,
         with lock: needed=[c for c in usable if c.id not in drafts]
         if needed:
             tier='Fast' if getattr(active_engine,'service_tier','')=='fast' else 'standard'
-            emit('translating',0,len(primary.cues),f'Translating {len(needed)} captions with {getattr(active_engine,"model","")} ({getattr(active_engine,"reasoning","default")} reasoning, {tier}, {workers} workers)...')
+            model = getattr(active_engine, "model", "") or "configured model"
+            backend = getattr(active_engine, "backend", "")
+            engine_label = f"{backend} / {model}" if backend else model
+            emit('translating',0,len(primary.cues),f'Translating {len(needed)} captions with {engine_label} ({getattr(active_engine,"reasoning","default")} reasoning, {tier}, {workers} workers)...')
             draft_data={**data,'targets':[payload(c) for c in needed], 'context_only':context_for(needed)}
             for attempt in range(2):
                 try:
@@ -220,7 +226,8 @@ def translate(primary: Document, references: list[tuple[str, Document]], engine,
                 ids={r['id'] for r in group};targets=[c for c in usable if c.id in ids]
                 repair={'targets':[payload(c) for c in targets],'context_only':context_for(targets,12),
                         'draft':group,'flagged':group,'previous_approved':previous,'terminology':glossary}
-                pictures=[image_evidence[c.id] for c in targets if c.id in image_evidence]
+                pictures = ([image_evidence[c.id] for c in targets if c.id in image_evidence]
+                            if getattr(active_engine, 'supports_images', True) else [])
                 extra={}
                 if pictures:
                     repair['image_evidence']=[{'cue_id':p['id'],'attachment':i+1} for i,p in enumerate(pictures)]
@@ -322,6 +329,7 @@ def translate(primary: Document, references: list[tuple[str, Document]], engine,
         parsed=parse(rendered.decode('utf-8'),primary.suffix,allow_drawings=bool(original_images))
         if [(c.id,c.start,c.end) for c in parsed.cues]!=[(c.id,c.start,c.end) for c in primary.cues]:
             raise SubtitleError('Final subtitle failed the timing/cue-count check.')
+        check_cancel()
         publish(output,rendered)
         audit['status']='complete_with_warnings' if fallbacks else 'complete';atomic_json(report,audit)
         message=f'Complete. {len(fallbacks)} original captions kept untranslated; see {report}' if fallbacks else str(output)

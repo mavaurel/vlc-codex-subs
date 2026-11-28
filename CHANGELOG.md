@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.7.1
+
+- Show the configured CLI and model in VLC Model settings.
+- Check connection with a short structured request separate from any translation.
+- Surface actionable authentication, access, timeout and adapter errors.
+
+## 1.7.0
+
+- Select the built-in Codex backend or a custom CLI adapter for VLC and terminal jobs.
+- Versioned JSON protocol for translation, review, and optional image attachments.
+- Isolated adapter checkpoints and a bundled example for the `llm` CLI.
+
+## 1.6.3
+
+- Cancel shows immediate feedback and waits for the worker's subprocess cleanup.
+- Refresh and retry reconcile a pending cancellation. A new translation cannot
+  start from the same dialog until the previous helper has stopped.
+
 ## 1.6.2
 
 - Make the preprocessing cancellation test independent of the developer’s local
