@@ -20,6 +20,7 @@ class ExtensionTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / 'jobs').mkdir()
         (self.root / 'checks').mkdir()
+        (self.root / 'backend-info.txt').write_text('Codex%20CLI%20%2F%20default-model\n')
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.globals().make_dir = self.make_dir
         self.lua.execute(r'''
@@ -50,7 +51,10 @@ function vlc.dialog(title)
     function d:delete() end
     return d
 end
-os.execute=function(command) table.insert(commands,command); return 0 end
+os.execute=function(command)
+    if not string.find(command, " backend%-info ") then table.insert(commands,command) end
+    return 0
+end
 ''')
         script = (Path(__file__).parents[1] / 'extension.lua').read_text()
         for key, value in {'PYTHON': sys.executable, 'APP': self.root, 'DATA': self.root, 'CONFIG': self.root / 'config.json'}.items():
@@ -324,12 +328,20 @@ os.execute=function(command) table.insert(commands,command); return 0 end
 
 
     def test_model_settings_controls_align_with_left_column(self):
-        self.assertEqual(self.widget('Model settings...')['grid'][1], 1)
-        self.lua.globals().show_settings()
-        settings = self.widget('Settings open')
-        self.assertEqual(settings['grid'][1], 1)
+        self.widget('<b>Model settings</b>')
+        self.assertFalse(any(w['text'] in ('Model settings...', 'Settings open') for w in self.lua.globals().widgets.values()))
         custom = self.widget('')['grid']
         self.assertEqual((custom[1], custom[3]), (1, 2))
+
+    def test_success_status_omits_long_path_but_loads_exact_file(self):
+        self.scan()
+        self.lua.globals().translate_subtitles()
+        output = '/tmp/' + 'a' * 200 + '.srt'
+        self.status(self.latest_job(), 'done', output=output)
+        self.lua.globals().check_progress(True)
+        self.assertEqual(self.lua.globals().loads[1][1], output)
+        self.assertTrue(any('Subtitles saved.' in w['text'] for w in self.lua.globals().widgets.values()))
+        self.assertFalse(any(output in w['text'] for w in self.lua.globals().widgets.values()))
 
     def test_claude_preset_applies_to_check_and_new_translations(self):
         self.scan()

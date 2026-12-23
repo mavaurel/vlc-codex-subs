@@ -4,7 +4,7 @@ local APP = @APP@
 local DATA = @DATA@
 local CONFIG = @CONFIG@
 local dialog, path_box, primary_menu, reference_menu, references_label, status_label, model_box
-local primary_button, refresh_button, file_button, settings_button
+local primary_button, refresh_button, file_button
 local source_note, retry_button
 local mode_box, model_menu, connection_label, connection_button, connection_job, connection_model
 local references = {}
@@ -17,7 +17,7 @@ local recover_job
 function descriptor()
     return {
         title = "Codex Russian Subtitles",
-        version = "1.7.8",
+        version = "1.7.9",
         author = "VLC Codex Subtitles",
         shortdesc = "Russian subtitles from multiple languages",
         description = "Translate text, PGS or DVD subtitles through Codex or a configured CLI adapter.",
@@ -328,14 +328,14 @@ function check_progress(autoload, wait_for_cancel)
     if lines[2] == "done" then
         if autoload and not loaded and job_media ~= "" and job_media == media_uri() then
             local ok, err = pcall(vlc.input.add_subtitle, lines[6], true)
-            if not ok then status("Saved: " .. lines[6] .. ". VLC could not load it: " .. tostring(err)) return end
+            if not ok then status("Subtitles saved, but VLC could not load them: " .. tostring(err)) return end
             loaded = true
             refresh_button:set_text("Refresh progress")
-            status("Complete. Russian subtitles are loaded. " ..
-                (string.find(lines[5] or "", "untranslated", 1, true) and (lines[5] .. " ") or "") .. "Saved: " .. lines[6])
+            status("Complete. Russian subtitles are loaded.\n" ..
+                (string.find(lines[5] or "", "untranslated", 1, true) and (lines[5] .. " ") or "Subtitles saved."))
         else
             status((string.find(lines[5] or "", "untranslated", 1, true) and (lines[5] .. " ") or "") ..
-                "Russian subtitles ready: " .. lines[6] .. (loaded and " (loaded)" or " — open with Subtitle > Add Subtitle File."))
+                (loaded and "Russian subtitles ready (loaded)." or "Russian subtitles ready. Use Load Russian subtitles or Subtitle > Add Subtitle File."))
         end
     elseif lines[2] == "error" then
         if job_action == "discover" and not retry_button then
@@ -508,8 +508,8 @@ function show_settings()
     dialog:add_label("Custom model ID (only for Custom model):", 1, extra_row + 2, 2, 1)
     model_box = dialog:add_text_input("", 1, extra_row + 3, 2, 1)
     mode_box = dialog:add_dropdown(1, extra_row + 4, 2, 1)
-    mode_box:add_value("Light - low reasoning, parallel batches", 1)
-    mode_box:add_value("Careful - medium reasoning, smaller batches", 2)
+    mode_box:add_value("Light - low effort, parallel", 1)
+    mode_box:add_value("Careful - medium effort, serial", 2)
     connection_label = dialog:add_label("Check the selected model without sending subtitles.", 1, extra_row + 5, 2, 1)
     connection_button = dialog:add_button("Check connection", check_connection, 1, extra_row + 6)
     local info_file = DATA .. "/backend-info.txt"
@@ -523,7 +523,6 @@ function show_settings()
     model_menu:add_value("Custom model (enter ID below)", 3)
     if connection_job then render_connection_check() end
     extra_row = extra_row + 7
-    settings_button:set_text("Settings open")
 end
 
 function activate()
@@ -536,7 +535,7 @@ function activate()
     dialog = vlc.dialog("Codex Russian Subtitles")
     choices, references, path_box, model_box, retry_button, mode_box, model_menu = {}, {}, nil, nil, nil, nil, nil
     choices_media = media_uri()
-    extra_row = 13
+    extra_row = 12
     -- Single-row widgets only. VLC 3 macOS's stretching list breaks the grid.
     dialog:add_label("<b>1. Subtitles to translate</b>", 1, 1, 2, 1)
     primary_menu = dialog:add_dropdown(1, 2, 2, 1)
@@ -557,7 +556,7 @@ function activate()
     status_label = dialog:add_label("Choose the main subtitles above to get started.", 1, 10, 2, 1)
     refresh_button = dialog:add_button("Refresh progress", guarded(check_progress), 1, 11)
     dialog:add_button("Cancel translation", guarded(cancel_job), 2, 11)
-    settings_button = dialog:add_button("Model settings...", guarded(show_settings), 1, 12)
+    show_settings()
     dialog:show()
     if not recover_job() then
         if media_uri() ~= "" then scan_sources()

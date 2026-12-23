@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.9
+
+- Show model settings directly and remove the inactive settings button.
+- Avoid displaying long absolute file paths in the completion label.
+
 ## 1.7.8
 
 - Add Claude Code and a native model selector with Sonnet 5.6, the configured default, and custom model IDs.
