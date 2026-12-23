@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from .claude import Claude, SONNET_MODEL
 from .codex import Codex
 from .engine import StructuredEngine
 from .process import run
@@ -59,9 +60,18 @@ class CommandEngine(StructuredEngine):
             raise SubtitleError("CLI adapter returned invalid JSON on stdout.") from exc
 
 
-def make_engine(config, model_override=None, cancel=None, *, mode="light"):
+def effective_backend(config, model=None):
     backend = config.get("backend", "codex")
+    # Explicit Claude model IDs select Claude Code, without changing the saved
+    # default or reading arbitrary model text as an executable command.
+    if backend == "codex" and (model or "").startswith("claude-"):
+        return "claude"
+    return backend
+
+
+def make_engine(config, model_override=None, cancel=None, *, mode="light"):
     model = model_override if model_override is not None else config.get("model")
+    backend = effective_backend(config, model)
     timeout = config.get("timeout", 600)
     reasoning = "low" if mode == "light" else "medium"
     tier = config.get("service_tier", "") if mode == "light" else ""
@@ -69,7 +79,9 @@ def make_engine(config, model_override=None, cancel=None, *, mode="light"):
         return Codex(config.get("codex", "codex"),
                      DEFAULT_CODEX_MODEL if model is None else model,
                      timeout, cancel, reasoning=reasoning, service_tier=tier)
+    if backend == "claude":
+        return Claude(config.get("claude", "claude"), model or SONNET_MODEL, timeout, cancel, reasoning)
     if backend == "command":
         return CommandEngine(config.get("backend_command"), model or "", timeout,
                              cancel, reasoning, config.get("backend_images", False))
-    raise ValueError(f"Unknown backend {backend!r}. Choose codex or command.")
+    raise ValueError(f"Unknown backend {backend!r}. Choose codex, claude or command.")
