@@ -20,6 +20,7 @@ class ExtensionTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / 'jobs').mkdir()
         (self.root / 'checks').mkdir()
+        (self.root / 'backend-info.txt').write_text('Codex%20CLI%20%2F%20default-model\n')
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.globals().make_dir = self.make_dir
         self.lua.execute(r'''
@@ -41,8 +42,8 @@ vlc = {io={mkdir=function(path, mode) return make_dir(path) end},
 function vlc.dialog(title)
     local d={}
     function d:add_label(text, ...) return widget(text) end
-    function d:add_button(text, fn, ...) local w=widget(text); w.callback=fn; return w end
-    function d:add_text_input(text, ...) return widget(text) end
+    function d:add_button(text, fn, ...) local w=widget(text); w.callback=fn; w.grid={...}; return w end
+    function d:add_text_input(text, ...) local w=widget(text); w.grid={...}; return w end
     function d:add_dropdown(...) return widget('dropdown') end
     function d:add_list(...) return widget('list') end
     function d:show() end
@@ -50,7 +51,10 @@ function vlc.dialog(title)
     function d:delete() end
     return d
 end
-os.execute=function(command) table.insert(commands,command); return 0 end
+os.execute=function(command)
+    if not string.find(command, " backend%-info ") then table.insert(commands,command) end
+    return 0
+end
 ''')
         script = (Path(__file__).parents[1] / 'extension.lua').read_text()
         for key, value in {'PYTHON': sys.executable, 'APP': self.root, 'DATA': self.root, 'CONFIG': self.root / 'config.json'}.items():
@@ -149,7 +153,7 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         self.assertEqual(json.loads((self.latest_job()/'request.json').read_text())['profile'], 'light')
         self.status(self.latest_job(), 'cancelled')
         self.lua.globals().show_settings()
-        self.widget('dropdown', 2)['selected'] = 2
+        self.widget('dropdown', 3)['selected'] = 2
         self.lua.globals().translate_subtitles()
         self.assertEqual(json.loads((self.latest_job()/'request.json').read_text())['profile'], 'careful')
 
@@ -323,6 +327,42 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         self.widget('Create Russian subtitles')
 
 
+    def test_model_settings_controls_align_with_left_column(self):
+        self.widget('<b>Model settings</b>')
+        self.assertFalse(any(w['text'] in ('Model settings...', 'Settings open') for w in self.lua.globals().widgets.values()))
+        custom = self.widget('')['grid']
+        self.assertEqual((custom[1], custom[3]), (1, 2))
+
+    def test_success_status_omits_long_path_but_loads_exact_file(self):
+        self.scan()
+        self.lua.globals().translate_subtitles()
+        output = '/tmp/' + 'a' * 200 + '.srt'
+        self.status(self.latest_job(), 'done', output=output)
+        self.lua.globals().check_progress(True)
+        self.assertEqual(self.lua.globals().loads[1][1], output)
+        self.assertTrue(any('Subtitles saved.' in w['text'] for w in self.lua.globals().widgets.values()))
+        self.assertFalse(any(output in w['text'] for w in self.lua.globals().widgets.values()))
+
+    def test_claude_preset_applies_to_check_and_new_translations(self):
+        self.scan()
+        self.lua.globals().show_settings()
+        model = self.widget('dropdown', 2)
+        self.assertEqual(model['values'][2], 'Claude Sonnet 5.6')
+        model['selected'] = 2
+        self.widget('Check connection')['callback']()
+        check, = (self.root / 'checks').iterdir()
+        self.assertEqual(json.loads((check / 'request.json').read_text())['model'], 'claude-sonnet-5-6')
+        self.lua.globals().translate_subtitles()
+        self.assertEqual(json.loads((self.latest_job() / 'request.json').read_text())['model'], 'claude-sonnet-5-6')
+
+    def test_default_model_selection_ignores_custom_text(self):
+        self.scan()
+        self.lua.globals().show_settings()
+        self.widget('')['text'] = 'claude-other'
+        self.widget('dropdown', 2)['selected'] = 1
+        self.lua.globals().translate_subtitles()
+        self.assertEqual(json.loads((self.latest_job() / 'request.json').read_text())['model'], '')
+
     def test_check_connection_keeps_translation_job_and_passes_model_override(self):
         self.scan()
         self.lua.globals().translate_subtitles()
@@ -330,9 +370,10 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         pointer = (self.root / 'latest-job.txt').read_bytes()
         (self.root / 'backend-info.txt').write_text('Codex%20CLI%20%2F%20default-model\n')
         self.lua.globals().show_settings()
-        self.widget('Default model: Codex CLI / default-model')
+        self.assertEqual(self.widget('dropdown', 2)['values'][1], 'Default · Codex CLI / default-model')
         self.widget('')['text'] = '  custom-model '
-        self.widget('dropdown', 2)['selected'] = 2
+        self.widget('dropdown', 2)['selected'] = 3
+        self.widget('dropdown', 3)['selected'] = 2
         self.widget('Check connection')['callback']()
         self.assertTrue(any(w['text'].startswith('Checking custom-model') for w in self.lua.globals().widgets.values()))
         check, = (self.root / 'checks').iterdir()
@@ -344,7 +385,7 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         self.status(check, 'done', media='')
         self.widget('Check result')['callback']()
         self.widget('Last check: Test status')
-        self.widget('Default model: Codex CLI / default-model')
+        self.assertEqual(self.widget('dropdown', 2)['values'][1], 'Default · Codex CLI / default-model')
         self.widget('Check connection')
         self.assertEqual(list((self.root / 'checks').iterdir()), [check])
         self.assertEqual(len(self.lua.globals().loads), 0)
@@ -352,7 +393,3 @@ os.execute=function(command) table.insert(commands,command); return 0 end
         self.lua.globals().translate_subtitles()
         request = json.loads((self.latest_job() / 'request.json').read_text())
         self.assertEqual(request['model'], 'custom-model')
-
-
-if __name__ == '__main__':
-    unittest.main()

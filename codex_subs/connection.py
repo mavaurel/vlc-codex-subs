@@ -15,6 +15,8 @@ def configured_engine(config, model_override="", mode=None, cancel=None):
         if not shutil.which(engine.executable):
             raise FileNotFoundError("Codex CLI is not installed or is outside the configured PATH.")
         name = "Codex CLI"
+    elif engine.backend == "claude":
+        name = "Claude Code"
     else:
         name = config.get("backend_name") or f"CLI adapter ({Path(engine.command[0]).name})"
     label = f"{name} / {engine.model or 'adapter default model'}"
@@ -37,6 +39,7 @@ def probe(engine):
 def failure_message(exc, backend):
     """Translate diagnostics without copying provider output or credentials to VLC."""
     hint = ("Run codex login in Terminal." if backend == "codex"
+            else "Run claude auth login in Terminal." if backend == "claude"
             else "Sign in or configure credentials in the selected CLI.")
     if isinstance(exc, Cancelled):
         return "Connection check cancelled."

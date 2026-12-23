@@ -12,7 +12,7 @@ import subprocess
 import time
 from urllib.parse import quote
 
-from .backends import make_engine
+from .backends import effective_backend, make_engine
 from .connection import configured_engine, failure_message, probe
 from .media import discover, extract, local_path
 from .pipeline import translate
@@ -126,7 +126,7 @@ def worker(job: Path, config: dict):
             write_status(job, "done", message=f"Connected · {label}")
         except Exception as exc:
             state = "cancelled" if isinstance(exc, Cancelled) else "error"
-            write_status(job, state, message=f"{label} · {failure_message(exc, config.get('backend', 'codex'))}")
+            write_status(job, state, message=f"{label} · {failure_message(exc, effective_backend(config, req.get('model') or config.get('model')))}")
         return
     try:
         if cancel.exists():
@@ -231,11 +231,12 @@ def main():
     tr.add_argument("--reference", action="append", default=[], help="Supporting subtitle file; repeat for multiple languages")
     tr.add_argument("--reference-track", action="append", type=int, default=[], help="Supporting absolute embedded stream index; repeatable")
     tr.add_argument("--output", type=Path, required=True)
-    tr.add_argument("--backend", choices=("codex", "command"), default="codex")
+    tr.add_argument("--backend", choices=("codex", "claude", "command"), default="codex")
     tr.add_argument("--backend-command", type=json.loads, help="Adapter executable and arguments as a JSON array")
     tr.add_argument("--backend-images", action="store_true", help="Adapter accepts image attachments")
     tr.add_argument("--model", help="Model ID; defaults to gpt-6.1-sol with Codex or the adapter's default")
     tr.add_argument("--codex", default="codex")
+    tr.add_argument("--claude", default="claude", help="Claude Code executable")
     tr.add_argument("--ffmpeg", default="ffmpeg")
     tr.add_argument("--ffprobe", default="ffprobe")
     tr.add_argument("--encoding", default="utf-8-sig")
@@ -287,7 +288,7 @@ def main():
                     _, label = configured_engine(config)
                     print(quote(label, safe="") if args.escaped else label)
                 except Exception as exc:
-                    message = failure_message(exc, config.get("backend", "codex"))
+                    message = failure_message(exc, effective_backend(config, config.get("model")))
                     print(quote(message, safe="") if args.escaped else message)
                     return 1
         elif args.command == "scan":
@@ -306,9 +307,9 @@ def main():
                 config['ocr_root'] = output.with_name(output.name+'.sources')
                 config['ocr_cache'] = args.cache or output.parent/'.codex-subs-cache'
                 preparing = lambda state,done,total,msg: print(f'{state}: {done}/{total} {msg}',flush=True)
-                if args.backend == "codex" and (args.backend_command is not None or args.backend_images):
+                if args.backend != "command" and (args.backend_command is not None or args.backend_images):
                     parser.error("--backend-command and --backend-images require --backend command")
-                if args.backend == "command" and args.fast:
+                if effective_backend(config, args.model) != "codex" and args.fast:
                     parser.error("--fast requires the Codex backend")
                 config["service_tier"] = "fast" if args.fast else ""
                 engine = make_engine(config, mode=args.mode)

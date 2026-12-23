@@ -153,6 +153,14 @@ The extension is installed at
 Linux uses `$XDG_DATA_HOME/vlc/lua/extensions` and
 `$XDG_DATA_HOME/vlc-codex-subtitles`, defaulting to `~/.local/share`.
 
+## Claude Code
+
+In VLC, open **Model settings**, select **Claude Sonnet 5.6** in the model dropdown, and click **Check connection**.
+This selects `claude-sonnet-5-6` for the translation and review; existing Codex defaults
+are unchanged. Select **Default** to restore the configured model, or select **Custom model** and enter its ID. Claude Code must be installed
+and authenticated (`claude auth login`); optionally set `claude` in `config.json` to its
+executable path. For a terminal job, use `--backend claude --model claude-sonnet-5-6`.
+
 ## Other model CLIs
 
 Set `backend` to `command` and provide `backend_command` in the installed
